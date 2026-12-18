@@ -1,18 +1,16 @@
 <#
 .SYNOPSIS
-Searches for TV show IDs on The Movie Database (TMDb) based on a search string.
+Searches for movie IDs on The Movie Database (TMDb) based on a search string.
 
 .DESCRIPTION
-This function calls the TMDb API to search for TV shows based on a provided search string. It returns the ID, name, first air date, and overview of the top results.
+This function calls the TMDb API to search for movies based on a provided search string.
+It returns the ID, title, release date, and overview of the top results.
 
 .PARAMETER SearchString
-The search string used to find TV shows. This parameter is mandatory.
+The search string used to find movies. This parameter is mandatory.
 
 .PARAMETER APIKey
 The API key used to authenticate with the TMDb API. This parameter is optional if the API key is provided in another way.
-
-.PARAMETER Year
-The year of the first air date to filter the search results. This parameter is optional.
 
 .PARAMETER ResultsCounts
 The number of top results to return. The default value is 1. This parameter is optional.
@@ -21,9 +19,9 @@ The number of top results to return. The default value is 1. This parameter is o
 The base URL for the TMDb API. The default value is "https://api.themoviedb.org/3". This parameter is optional.
 
 .EXAMPLE
-Find-TheMovieDBMovie -SearchString "Breaking Bad" -APIKey "your_api_key" -Year 2008 -ResultsCounts 1
+Find-TheMovieDBMovie -SearchString "The Matrix" -APIKey "your_api_key" -ResultsCounts 1
 
-This command searches for the TV show "Breaking Bad" that first aired in 2008 and returns the top result.
+This command searches for the movie "The Matrix" and returns the top result.
 
 .NOTES
 Author: Bradley Herbst
@@ -32,10 +30,10 @@ Created: July 26, 2024
 Ensure you have a valid TheMovieDB API key to use this function.
 #>
 Function Find-TheMovieDBMovie {
+    [CmdletBinding()]
+    [OutputType([PSCustomObject[]])]
     param(
-        [Parameter(
-            Mandatory
-        )]
+        [Parameter(Mandatory)]
         [string]
         $SearchString,
 
@@ -44,25 +42,22 @@ Function Find-TheMovieDBMovie {
         $APIKey,
 
         [Parameter()]
+        [ValidateRange(1, [int]::MaxValue)]
         [int]
         $ResultsCounts = 1,
 
         [Parameter()]
         [string]
-        $BaseURL = "https://api.themoviedb.org/3"
+        $BaseURL = 'https://api.themoviedb.org/3'
     )
 
-    # Escape String to be used in URL Search
-    $EscapedString = [uri]::EscapeDataString($SearchString)
+    # Build query hashtable for the movie search endpoint
+    $queryParams = @{
+        query = $SearchString
+    }
 
-    # Create Search Query URL
-    $SearchParams = [string]::Join('&', "query=$EscapedString", "api_key=$APIKey")
-    $SearchQuery = "$BaseURL/search/movie?$SearchParams"
+    # Query TMDb movie search API and return the requested number of top matches
+    $apiData = Invoke-TheMovieDBApi -Endpoint 'search/movie' -APIKey $APIKey -QueryParameters $queryParams -BaseURL $BaseURL
 
-    # Search for the TV Show and Pulls out top results
-    $APIData = Invoke-WebRequest -Uri $SearchQuery -ErrorAction Stop
-    $Results = ($APIData.Content | ConvertFrom-Json).results
-    | Select-Object -First $ResultsCounts id, title, release_date, overview
-
-    return $Results
+    $apiData.results | Select-Object -First $ResultsCounts id, title, release_date, overview
 }

@@ -3,7 +3,8 @@
 Retrieves detailed information about a specific TV show from TheMovieDatabase (TMDb).
 
 .DESCRIPTION
-This function calls the TheMovieDatabase API to fetch detailed information about a specific TV show, including the show's name, first air date, number of seasons, and season details.
+This function calls the TheMovieDatabase API to fetch detailed information about a specific TV show, 
+including the show's name, first air date, number of seasons, and season details.
 
 .PARAMETER TVShowID
 The unique ID of the TV show for which information is being retrieved. This parameter is mandatory.
@@ -26,10 +27,10 @@ Created: February 10th, 2017
 Ensure you have a valid TheMovieDB API key to use this function.
 #>
 Function Get-TheMovieDBTVShowInfo {
+    [CmdletBinding()]
+    [OutputType([PSCustomObject])]
     param(
-        [Parameter(
-            Mandatory
-        )]
+        [Parameter(Mandatory)]
         [int]
         $TVShowID,
 
@@ -39,16 +40,11 @@ Function Get-TheMovieDBTVShowInfo {
 
         [Parameter()]
         [string]
-        $BaseURL = "https://api.themoviedb.org/3"
+        $BaseURL = 'https://api.themoviedb.org/3'
     )
 
-    # Create TV Show URI
-    $URI = "$BaseURL/tv/$($TVShowID)?api_key=$APIKey"
+    # Fetch full TV show metadata from TMDb and project the needed properties
+    $apiData = Invoke-TheMovieDBApi -Endpoint "tv/$TVShowID" -APIKey $APIKey -BaseURL $BaseURL
 
-    # Calls the API for TV Show Data
-    $APIData = Invoke-WebRequest -Uri $URI -ErrorAction Stop
-    $Results = $APIData.Content | ConvertFrom-Json
-    | Select-Object name, first_air_date, number_of_seasons, seasons
-
-    return $Results
+    $apiData | Select-Object name, first_air_date, number_of_seasons, seasons
 }

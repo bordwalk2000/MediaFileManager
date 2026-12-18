@@ -3,7 +3,8 @@
 Searches for TV show IDs on The Movie Database (TMDb) based on a search string.
 
 .DESCRIPTION
-This function calls the TMDb API to search for TV shows based on a provided search string. It returns the ID, name, first air date, and overview of the top results.
+This function calls the TMDb API to search for TV shows based on a provided search string.
+It returns the ID, name, first air date, and overview of the top results.
 
 .PARAMETER SearchString
 The search string used to find TV shows. This parameter is mandatory.
@@ -32,25 +33,42 @@ Created: February 10th, 2017
 Ensure you have a valid TheMovieDB API key to use this function.
 #>
 Function Find-TheMovieDBTVShow {
+    [CmdletBinding()]
+    [OutputType([PSCustomObject[]])]
     param(
-        [Parameter(Mandatory)][string] $SearchString,
-        [string] $APIKey,
-        [int] $Year,
-        [int] $ResultsCounts = 1,
-        [string] $BaseURL = "https://api.themoviedb.org/3"
+        [Parameter(Mandatory)]
+        [string]
+        $SearchString,
+
+        [Parameter()]
+        [string]
+        $APIKey,
+
+        [Parameter()]
+        [int]
+        $Year,
+
+        [Parameter()]
+        [ValidateRange(1, [int]::MaxValue)]
+        [int]
+        $ResultsCounts = 1,
+
+        [Parameter()]
+        [string]
+        $BaseURL = 'https://api.themoviedb.org/3'
     )
 
-    # Escape String to be used in URL Search
-    $EscapedString = [uri]::EscapeDataString($SearchString)
+    # Build query parameters; only add first_air_date_year when explicitly provided
+    $queryParams = @{
+        query = $SearchString
+    }
 
-    # Create Search Query URL
-    $SearchParams = [string]::Join('&', "query=$EscapedString", "api_key=$APIKey", "first_air_date_year=$Year")
-    $SearchQuery = "$BaseURL/search/tv?$SearchParams"
+    if ($PSBoundParameters.ContainsKey('Year') -and $Year -gt 0) {
+        $queryParams.first_air_date_year = $Year
+    }
 
-    # Search for the TV Show and Pulls out top results
-    $APIData = Invoke-WebRequest -Uri $SearchQuery -ErrorAction Stop
-    $Results = ($APIData.Content | ConvertFrom-Json).results
-    | Select-Object -First $ResultsCounts id, name, first_air_date, overview
+    # Query TMDb TV search API and return the requested number of top matches
+    $apiData = Invoke-TheMovieDBApi -Endpoint 'search/tv' -APIKey $APIKey -QueryParameters $queryParams -BaseURL $BaseURL
 
-    return $Results
+    $apiData.results | Select-Object -First $ResultsCounts id, name, first_air_date, overview
 }

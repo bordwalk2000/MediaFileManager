@@ -1,77 +1,80 @@
 <#
 .SYNOPSIS
-Recreates a folder and file structure to allow testing of the against a copy of the media source
+Recreates a folder and file structure to allow testing against a copy of media source
 files so that if something doesn't go as expected, the actual files are unchanged.
 
 .DESCRIPTION
-Will recreate a folder structure including all subfolder and files creating 0kb files
+Will recreate a folder structure including all subfolders and files by creating 0KB placeholder files.
 
-The test folder will the be saved in the root of the user profile directory unless a different
-destination folder location was specified.
+The test folder will be saved in the root of the user profile directory unless a different
+destination folder location is specified.
 
 .PARAMETER SourceFolder
 Specify the path to the folder that you want to create a test copy of.
 
 .PARAMETER DestinationFolder
-Specify the location to where you want the Test folder structure to be saved.  By Default it goes
-to the root of the user profile directory.  This is because since the Format-TVShow function uses
-the folder name to do the search, it needs to be saved in a different location since I don't want
-to have the name of the top level folder changed in anyway.
+Specify the location where you want the test folder structure to be saved. By default it goes
+to the root of the user profile directory.
 
 .EXAMPLE
 PS> Copy-FolderStructure './Warehouse 13/'
 
-Will create a copy of every file and folder under the './Warehouse 13/' folder with the files
-having 0k size and that copy folder will be located under the user home directory.
+Will create a copy of every file and folder under './Warehouse 13/' with 0KB placeholder files
+under the user home directory.
 
 .NOTES
 Author: Bradley Herbst
 Created: October 9th, 2017
-
 #>
 Function Copy-FolderStructure {
+    [CmdletBinding(SupportsShouldProcess)]
     param(
-        # The source folder whose structure needs to be copied
+        # Source media folder whose directory tree and filenames will be mirrored
         [Parameter(
             Mandatory,
             Position = 0
         )]
-        [IO.DirectoryInfo]
+        [ValidateScript({ Test-Path -LiteralPath $_ -PathType Container })]
+        [string]
         $SourceFolder,
 
-        # The destination folder where the structure will be copied, default is the user's profile directory
+        # Destination root directory where the copy folder will be created (defaults to user profile)
         [Parameter()]
-        [IO.DirectoryInfo]
+        [ValidateScript({ Test-Path -LiteralPath $_ -PathType Container })]
+        [string]
         $DestinationFolder = [Environment]::GetFolderPath('UserProfile')
     )
 
-    # Create the root folder in the destination directory with the same name as the source folder
-    $Path = (New-Item -ItemType Directory -Path $DestinationFolder -Name $(
-            Split-Path $SourceFolder -Leaf) -ErrorAction Stop
-    ).FullName
+    # Resolve paths relative to PowerShell's current location ($PWD)
+    $resolvedSource = (Resolve-Path -LiteralPath $SourceFolder).ProviderPath
+    $resolvedDest = (Resolve-Path -LiteralPath $DestinationFolder).ProviderPath
+    $rootFolderName = Split-Path -Path $resolvedSource -Leaf
+    $targetRoot = Join-Path -Path $resolvedDest -ChildPath $rootFolderName
 
-    # Tell user where destination folder is located.
-    Write-Output "Copy folder created at $Path"
+    # Create the top-level mirrored folder in the destination directory
+    if ($PSCmdlet.ShouldProcess($targetRoot, 'Create test folder structure root')) {
+        # Escape wildcards in -Path because New-Item lacks -LiteralPath and folders may contain '[' or ']'
+        $null = New-Item -ItemType Directory -Path ([WildcardPattern]::Escape($resolvedDest)) -Name $rootFolderName -ErrorAction Stop
+        Write-Output "Copy folder created at $targetRoot"
+    }
 
-    # Get all items in the source folder recursively
-    Get-ChildItem -Path $SourceFolder -Recurse -OutVariable Data
-    | ForEach-Object {
-        # Define ChildPath Path
-        $ChildPath = (Split-Path $_.FullName).Replace($Data[0].Parent.FullName, '')
+    # Walk the source tree and recreate every subfolder and 0KB placeholder file
+    Get-ChildItem -LiteralPath $resolvedSource -Recurse | ForEach-Object {
+        $relativePath = [IO.Path]::GetRelativePath($resolvedSource, $_.FullName)
+        $targetPath = Join-Path -Path $targetRoot -ChildPath $relativePath
+        $targetParent = Split-Path -Path $targetPath -Parent
 
-        # If the item is a directory, create the corresponding directory in the destination
-        if ($_.Gettype().Name -eq 'DirectoryInfo') {
-            New-Item -ItemType Directory -Path $(
-                Join-Path -Path $Path -ChildPath $ChildPath
-            ) -Name $_.BaseName
+        if ($_.PSIsContainer) {
+            # Create corresponding subdirectory
+            if ($PSCmdlet.ShouldProcess($targetPath, 'Create directory')) {
+                $null = New-Item -ItemType Directory -Path ([WildcardPattern]::Escape($targetParent)) -Name $_.Name -ErrorAction Stop
+            }
         }
-        # If the item is a file, create a placeholder file in the corresponding location in the destination
         else {
-            New-Item -Path $(
-                [WildcardPattern]::Escape(
-                    $(Join-Path -Path $Path -ChildPath $ChildPath)
-                )
-            ) -Name $_.Name
+            # Create empty 0KB placeholder file so media operations can be tested safely
+            if ($PSCmdlet.ShouldProcess($targetPath, 'Create 0KB placeholder file')) {
+                $null = New-Item -ItemType File -Path ([WildcardPattern]::Escape($targetParent)) -Name $_.Name -ErrorAction Stop
+            }
         }
     }
 }

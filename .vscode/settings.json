@@ -3,6 +3,7 @@
         "DBTV",
         "jellyfin",
         "moviedbapi",
+        "subfolders",
         "themoviedb",
         "tvshows",
         "vobsub"

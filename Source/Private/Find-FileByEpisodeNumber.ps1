@@ -1,145 +1,102 @@
+<#
+.SYNOPSIS
+Finds files or directories in a list that match a target Season and Episode number.
+
+.DESCRIPTION
+Matches items against standard SxxEyy / Sxx.Eyy patterns, separator-based 1x01 patterns, 
+or parent-folder season + filename episode fallback patterns.
+
+.PARAMETER FileList
+The list of FileInfo or DirectoryInfo objects to search.
+
+.PARAMETER FullEpisodeNumber
+The formatted season and episode string (e.g., 'S01.E02' or 'S01E02').
+
+.EXAMPLE
+Find-FileByEpisodeNumber -FileList $videoFiles -FullEpisodeNumber 'S01.E02'
+
+Returns all FileInfo/DirectoryInfo items in $videoFiles matching Season 1, Episode 2.
+
+.NOTES
+Author: Bradley Herbst
+Used by Format-TVShow to match both video files and subtitle files/folders.
+#>
 Function Find-FileByEpisodeNumber {
     [CmdletBinding()]
-    [OutputType([System.IO.FileInfo])]
+    [OutputType([System.IO.FileSystemInfo])]
     param (
-        [Parameter(
-            Mandatory
-        )]
-        $fileList,
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        $FileList,
 
-        [Parameter(
-            Mandatory
-        )]
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
         [string]
         $FullEpisodeNumber
     )
 
-    Write-Verbose "Starting Find-FileByEpisodeNumber function"
+    Write-Verbose 'Starting Find-FileByEpisodeNumber function'
     Write-Debug "Checking for Episode $FullEpisodeNumber"
 
-    # Get Season number from $FullEpisodeNumber
-    $seasonNumber = $FullEpisodeNumber -match '[sS]\d{2}' | Select-Object -First 1 | ForEach-Object {
-        # Returns Section of the String that the Regex Validated
-        $Matches.Values
+    # Extract integer season and episode numbers regardless of separator style (e.g. S01.E02, S01E02, S01xE02)
+    if ($FullEpisodeNumber -notmatch '[sS](\d+).*?[eE](\d+)') {
+        Write-Warning "Invalid FullEpisodeNumber format '$FullEpisodeNumber'. Expected pattern like 'S01.E02' or 'S01E02'."
+        return
     }
 
-    # Get Season number from $FullEpisodeNumber
-    $episodeNumber = $FullEpisodeNumber -match '[eE]\d{2}' | Select-Object -First 1 | ForEach-Object {
-        # Returns Section of the String that the Regex Validated
-        $Matches.Values
-    }
-  
-    foreach ($file in $fileList) {
+    $targetSeason = [int]$Matches[1]
+    $targetEpisode = [int]$Matches[2]
+
+    foreach ($file in $FileList) {
+        if ($null -eq $file) { continue }
         Write-Debug "Checking File: $($file.FullName)"
 
-        # See if File Matches Correct Season Number
-        $seasonLocatedInFileName = (
-            $file.Name -match '[sS]\d{2}' | Select-Object -First 1 | ForEach-Object {
-                # Returns Section of the String that the Regex Validated
-                $Matches.Values
-            }
-        )
-        Write-Debug "Season Found in File Name: $seasonLocatedInFileName"
+        # 1. Standard SxxEyy / Sxx.Eyy / Sxx-Eyy / Sxx_Eyy / Sxx Eyy / SxxxEyyy
+        if ($file.Name -match '[sS](\d{1,3})[xX\.\-_ ]?[eE](\d{1,3})') {
+            $foundSeason = [int]$Matches[1]
+            $foundEpisode = [int]$Matches[2]
 
-        # Check to see if Found Season Matches Season we are Looking For.
-        $seasonMatch = ($seasonLocatedInFileName -eq $seasonNumber)
-
-        if (-not $seasonMatch) {
-            Write-Debug "Incorrect Season.  Skipping to next file."
-            continue
-        }
-
-        # See if File Matches Correct Episode Number
-        $episodeLocatedInFileName = (
-            $file.Name -match '[eE]\d{2}' | Select-Object -First 1 | ForEach-Object {
-                # Returns Section of the String that the Regex Validated
-                $Matches.Values
-            }
-        )
-
-        # Check to see if Found Season Matches Season we are Looking For.
-        $episodeMatch = ($episodeLocatedInFileName -eq $episodeNumber)
-                
-        if (-not $episodeMatch) {
-            Write-Debug "Incorrect Season.  Skipping to next file."
-            continue
-        }
-
-        # Find file that contains both correct season & episode name
-        if ($seasonMatch -and $episodeMatch) {
-            Write-Debug "File Found: $($file.Name)"
-            # Return found Object
-            $file
-
-            # Exit function and continue script
-            break                
-        }
-
-        Write-Verbose "Unable to detect Season and Episode from file name."
-        Write-Verbose "Checking to see if file is in '1x01' format without the S or E in the name."
-
-
-        # Check if file is in "1x01" (or other separator) format without the S or E in the name.
-        $noLabelEpisodeNumber = ($file.Name -match '\s\d{1,2}[-x.]\d{1,2}\s')
-
-        if ($noLabelEpisodeNumber) {
-
-            $regexResults = $noLabelEpisodeNumber | Select-Object -First 1 | ForEach-Object { $Matches.Values }
-            $regexResultsSeason = "S$("{0:D2}" -f [int]($regexResults.trim() -split '\D')[0])"
-            $regexResultsEpisode = "E$("{0:D2}" -f [int]($regexResults.trim() -split '\D')[1])"
-
-            # Check if file matches correct season and episode number
-            if ("$regexResultsSeason.$regexResultsEpisode" -eq $FullEpisodeNumber) {
-                # Return found Object
+            if ($foundSeason -eq $targetSeason -and $foundEpisode -eq $targetEpisode) {
+                Write-Debug "File Found (S/E pattern): $($file.Name)"
                 $file
+            }
+            # Explicit S/E marker already present; do not fall through to weaker heuristics
+            continue
+        }
 
-                # Exit function and continue script
-                break
+        # 2. Separator format without S/E prefix (e.g. '1x01', 'Show.1x01.mkv', '01-02')
+        if ($file.Name -match '(?:^|[\s\.\-_])(\d{1,2})[-x\.](\d{1,3})(?:[\s\.\-_]|$)') {
+            $foundSeason = [int]$Matches[1]
+            $foundEpisode = [int]$Matches[2]
+
+            if ($foundSeason -eq $targetSeason -and $foundEpisode -eq $targetEpisode) {
+                Write-Debug "File Found (numeric separator pattern): $($file.Name)"
+                $file
+                continue
             }
         }
 
-        Write-Verbose "Trying to find Season number from Parent folder and Episode Number From File."
+        # 3. Fallback: derive season from parent folder (e.g. 'Season 01' / 'S01') and episode number from filename
+        $parentDirName = if ($file -is [System.IO.FileInfo] -and $file.Directory) {
+            $file.Directory.Name
+        }
+        elseif ($file -is [System.IO.DirectoryInfo] -and $file.Parent) {
+            $file.Parent.Name
+        }
+        else {
+            $null
+        }
 
-        # If season cannot be found in episode name try pulling it from parent folder.
-        if (-not($seasonLocatedInFileName)) {
-            # Verify Parent Directory is not null
-            if ($file.Directory) {
-                Write-Verbose "Trying to Find Season Number from Parent Directory and Episode Number from File"
-                # Match season folder
-                $seasonFolderMatch = (
-                    # Convert season folder number to 2 digits and add 'S' before the number.
-                    "S{0:D2}" -f [int64](
-                        # Remove everything from Season folder Name except numbers and spaces
-                        # Then grab the first group of numbers before a space
-                        (
-                                (Split-Path $file.Directory -Leaf) -replace '[^0-9$ ]', ''
-                        ).TrimStart().Split(' ')[0]
-                    )
-                ) -eq $FullEpisodeNumber.Split('.')[0]
+        if ($parentDirName -and $parentDirName -match '^(?:Season\s*|S)?(\d{1,3})$|^Season\s*(\d{1,3})\b') {
+            $folderSeason = if ($Matches[1]) { [int]$Matches[1] } else { [int]$Matches[2] }
 
-                # Match episode number when there is no season in the episode name.
-                $episodeNoSeasonMatch = (
-                    # Convert episode number to two digits and add 'E' before the number.
-                    "E{0:D2}" -f [int64](
-                        # Remove everything from episode folder Name except numbers and spaces
-                        # Then grab the first group of numbers before a space
-                        (
-                            $file.Name -replace '[^0-9$ ]', ''
-                        ).TrimStart().Split(' ')[0]
-                    )
-                ) -eq $FullEpisodeNumber.Split('.')[-1]
-
-                # Check if correct episode file is found without season in episode name
-                if ($seasonFolderMatch -and $episodeNoSeasonMatch) {
-                    # Return found Object
+            if ($folderSeason -eq $targetSeason -and $file.Name -match '(?:^|[\s\.\-_])[eE]?(\d{1,3})(?:[\s\.\-_]|$)') {
+                $fileEpisode = [int]$Matches[1]
+                if ($fileEpisode -eq $targetEpisode) {
+                    Write-Debug "File Found (parent folder season fallback): $($file.Name)"
                     $file
-
-                    # Exit function and continue script
-                    return
                 }
             }
         }
-
-        Write-Verbose "Executed all checks to detect Season and Episode from filename."
     }
 }

@@ -12,7 +12,7 @@
 RootModule = 'MediaFileManager.psm1'
 
 # Version number of this module.
-ModuleVersion = '0.9.0'
+ModuleVersion = '0.10.0'
 
 # Supported PSEditions
 # CompatiblePSEditions = @()
@@ -30,7 +30,7 @@ CompanyName = 'N/A'
 Copyright = '(c) Bradley Herbst. All rights reserved.'
 
 # Description of the functionality provided by this module
-Description = 'PowerShell module to help format TV Show Files'
+Description = 'PowerShell module to help format and organize TV Show and Movie files'
 
 # Minimum version of the PowerShell engine required by this module
 PowerShellVersion = '7.0'
@@ -75,7 +75,7 @@ FunctionsToExport = @()
 CmdletsToExport = @()
 
 # Variables to export from this module
-VariablesToExport = '*'
+VariablesToExport = @()
 
 # Aliases to export from this module, for best performance, do not use wildcards and do not delete the entry, use an empty array if there are no aliases to export.
 AliasesToExport = @()
@@ -98,7 +98,7 @@ PrivateData = @{
         Tags = @("tv", "shows", "movies", "media", "plex", "jellyfin")
 
         # A URL to the license for this module.
-        LicenseUri = 'https://github.com/bordwalk2000/MediaFileManager/License.md'
+        LicenseUri = 'https://github.com/bordwalk2000/MediaFileManager/blob/main/LICENSE.md'
 
         # A URL to the main website for this project.
         ProjectUri = 'https://github.com/bordwalk2000/MediaFileManager'

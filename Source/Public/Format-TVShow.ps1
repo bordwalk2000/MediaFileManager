@@ -3,48 +3,44 @@
 Renames TV Show files to a specific naming scheme and moves the files to their correct seasons folder.
 
 .DESCRIPTION
-The script calls The Movie Database, themoviedb.org API to fetch information about the TV Shows, Seasons,
+The function calls The Movie Database (themoviedb.org) API to fetch information about the TV Show, Seasons,
 and Episodes.
 
-It takes that data and creates Season folders for every season; Renames the TV Shows episodes to the
-correct specified scheme normally "[TV Show Name] [Season & Episode Number] [Episode Name]".
-Then moves the episodes into the correct season folder.
+It takes that data and creates Season folders for every season; renames the TV Show episodes to the
+specified scheme "[TV Show Name] [Season & Episode Number] [Episode Name]",
+and moves the episodes and matching subtitles into the correct season folder.
 
-After the script has finished processing the files, empty folders are removed.
+After processing the files, empty folders are removed.
 
 .PARAMETER FolderPath
 Specify the path to the TV Show folder where you want the files to be processed.
 
 .PARAMETER TheMovieDB_API
-Will need to have a themoviedb.org account setup to get a free API token. This is what allows the API
-calls to be authenticated to return data.
+A valid themoviedb.org API token used to authenticate API calls.
 
 .PARAMETER TVShowID
-If the search is not returning the correct TV Show or you just want to manually specify one, you grab it
-off themoviedb.org website and the script will use that ID when pulling information about the TV Show.
+Optional TheMovieDB TV Show ID to bypass searching by folder name.
 
 .PARAMETER Separator
-Allows specifying the separator that is used when separating Season and Episode numbers. Example S01.E02
-
-Allows the following characters to be used as a separator 'xX.-_ ' and a one character limit.
-
-Defaults to use the period if nothing is defined.
+Allows specifying the separator used between Season and Episode numbers (e.g. S01.E02).
+Allowed characters: 'xX.-_ ' (1 character). Defaults to '.'.
 
 .PARAMETER NoSeparator
-Will cause the script to not use a separator between Season and Episode numbers.  Example S01E02
+Omits the separator between Season and Episode numbers (e.g. S01E02), overriding -Separator.
 
-Will override anything defined in the -Separator parameter.
+.PARAMETER BaseURL
+The base URL for the TMDb API. Defaults to 'https://api.themoviedb.org/3'.
 
 .INPUTS
-None. You cannot pipe objects to format-tvshows.ps1.
+None. You cannot pipe objects to Format-TVShow.
 
 .OUTPUTS
-None. format-tvshows.ps1 does not generate any output.
+None. Format-TVShow does not generate any output.
 
 .EXAMPLE
-Format-TVShow -FolderPath 'Friends -TheMovieDB_API $env:moviedbapi -Separator "x"
+Format-TVShow -FolderPath '.\Friends' -TheMovieDB_API $env:moviedbapi -Separator 'x'
 
-Basic example specify a specific separator.
+Renames and organizes the Friends TV show folder using 'x' as the season/episode separator.
 
 .NOTES
 Author: Bradley Herbst
@@ -55,22 +51,14 @@ It will rename the file to the first episode and you will need to manually fix
 the name and specify the second episode.
 #>
 Function Format-TVShow {
-    [CmdletBinding()]
-    # Ignore VSCode warning saying that $count is not being used, because it's defined in the begin scope.
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
-        'PSUseDeclaredVarsMoreThanAssignments',
-        'count',
-        Justification = 'variable is used in another scope'
-    )]
+    [CmdletBinding(SupportsShouldProcess)]
     param (
-        [Parameter(
-            Mandatory
-        )]
-        [ValidateNotNullOrEmpty()]
-        [IO.DirectoryInfo]
+        [Parameter(Mandatory)]
+        [ValidateScript({ Test-Path -LiteralPath $_ -PathType Container })]
+        [string]
         $FolderPath,
 
-        [Parameter()]
+        [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
         [string]
         $TheMovieDB_API,
@@ -81,10 +69,10 @@ Function Format-TVShow {
 
         [Parameter()]
         [ValidateNotNullOrEmpty()]
-        [ValidatePattern('[xX\.\-_ ]')]
+        [ValidatePattern('^[xX\.\-_ ]$')]
         [ValidateLength(1, 1)]
         [string]
-        $Separator = ".",
+        $Separator = '.',
 
         [Parameter()]
         [switch]
@@ -92,320 +80,281 @@ Function Format-TVShow {
 
         [Parameter()]
         [string]
-        $BaseURL = "https://api.themoviedb.org/3"
+        $BaseURL = 'https://api.themoviedb.org/3'
     )
 
-    begin {
-        # System Check for Invalid Filename Characters
-        $InvalidFileNameChars = [string]::join('*',
-            ([IO.Path]::GetInvalidFileNameChars())
-        ) -replace '\\', '\\'
-    }
-
     process {
-        # Verify Folder Path is Valid
-        if (-not (Test-Path $FolderPath)) {
-            Write-Error 'Folder Path File Not Valid' -ErrorAction Stop
-        }
+        # Resolve against PowerShell's current location ($PWD) rather than .NET process CWD
+        $resolvedFolderPath = (Resolve-Path -LiteralPath $FolderPath).ProviderPath
 
-        # Check if Able to Successfully Call TheMovieDB API
+        # Verify API connection before modifying any files
         try {
-            Write-Verbose "Test API Connection"
-            Write-Debug $(Invoke-RestMethod -Uri "$BaseURL/genre/movie/list?api_key=$TheMovieDB_API")
+            Write-Verbose 'Testing API Connection'
+            $null = Invoke-TheMovieDBApi -Endpoint 'genre/movie/list' -APIKey $TheMovieDB_API -BaseURL $BaseURL
         }
         catch {
-            $StatusCode = $_.Exception.Response.StatusCode
-            Write-Debug API StatusCode: $StatusCode
-            if ($StatusCode -eq 401) {
-                $ErrorMessage = "Error Code: 401 Unauthorized. Unable to Connect to API. `n$_"
-                Write-Error $ErrorMessage -ErrorAction Stop
+            $statusCode = $null
+            if ($_.Exception.PSObject.Properties['Response'] -and $null -ne $_.Exception.Response) {
+                $statusCode = $_.Exception.Response.StatusCode
+            }
+
+            Write-Debug "API StatusCode: $statusCode"
+            if ($statusCode -eq 401) {
+                Write-Error "Error Code: 401 Unauthorized. Unable to connect to API.`n$_" -ErrorAction Stop
             }
             else {
-                $ErrorMessage = "Expected 200, got $([int]$StatusCode) Unable to Connect to API. `n$_"
-                Write-Error $ErrorMessage -ErrorAction Stop
+                $codeValue = if ($null -ne $statusCode) { [int]$statusCode } else { 'N/A' }
+                Write-Error "Expected 200, got $codeValue. Unable to connect to API.`n$_" -ErrorAction Stop
             }
         }
 
-        # Find TheMovieDB TV Show ID if Not Specified
-        if (!$TVShowID) {
-            #Grab TV Show Name From Folder Name
-            $FolderName = Split-Path $FolderPath -leaf
+        # Find TheMovieDB TV Show ID from the folder name if not explicitly specified
+        if ([string]::IsNullOrWhiteSpace($TVShowID)) {
+            $folderName = Split-Path -Path $resolvedFolderPath -Leaf
 
-            # Check For Year Tag and Get Value Ready for Search Query if Found
-            if ($FolderName -match '\s\(\d{4}\)') {
-                $YearSearch = $FolderName -match '\s\(\d{4}\)' | Select-Object -First 1
-                | ForEach-Object {
-                    # Returns Section of the String that the Regex Validated
-                    $Matches.Values -Replace '[^\d]'
-                }
+            # Extract optional '(YYYY)' release year tag to narrow the TMDb search
+            $yearSearch = $null
+            if ($folderName -match '\s\((\d{4})\)') {
+                [int]$yearSearch = $Matches[1]
             }
 
-            # Combine TV Show Name with Search Year Criteria
-            $SearchString = $FolderName -replace '\s\(\d{4}\)', ''
+            $searchString = ($folderName -replace '\s\(\d{4}\)', '').Trim()
 
-            # Splat Parameters Used for Find-TheMovieDBTVShow Function
-            $Params = @{
+            $searchParams = @{
                 APIKey       = $TheMovieDB_API
-                SearchString = $SearchString
+                SearchString = $searchString
                 BaseURL      = $BaseURL
             }
-
-            # Add YearSearch if one was found.
-            if ($YearSearch) { $Params.Year = $YearSearch }
-
-            # Call Get API to get TV Show ID
-            $Results = Find-TheMovieDBTVShow @Params
-
-            # Verify Results were Returned
-            if ($Results.count -lt 1) {
-                $ErrorMessage = "Unable to find results based on tv show search query: $SearchString`r`n" +
-                "Either update folder name or supply TheMovieDB TV Show ID."
-                Write-Error $ErrorMessage -ErrorAction Stop
+            if ($yearSearch) {
+                $searchParams.Year = $yearSearch
             }
 
-            # Populate TVShowID Variable
-            $TVShowID = $Results.ID
+            $results = @(Find-TheMovieDBTVShow @searchParams)
+            if ($results.Count -lt 1 -or -not $results[0]) {
+                $errorMessage = "Unable to find results based on TV show search query: $searchString`r`n" +
+                    'Either update folder name or supply TheMovieDB TV Show ID.'
+                Write-Error $errorMessage -ErrorAction Stop
+            }
+
+            $TVShowID = $results[0].id
             Write-Verbose "TV Show TheMovieDB ID: $TVShowID"
         }
 
-        # Get TV Show Information
-        $TVShowInfo = Get-TheMovieDBTVShowInfo -TVShowID $TVShowID -APIKey $TheMovieDB_API -BaseURL $BaseURL
+        # Retrieve show metadata and build the sanitized 'Show Name (Year)' folder name
+        $tvShowInfo = Get-TheMovieDBTVShowInfo -TVShowID $TVShowID -APIKey $TheMovieDB_API -BaseURL $BaseURL
+        $formattedTVShowName = Format-SafeFileName -Name $tvShowInfo.name -MoveLeadingArticle
+        $firstAiredYear = if ($tvShowInfo.first_air_date -match '^(\d{4})') { $Matches[1] } else { $null }
 
-        # Move 'The/A/An' to the End of the Title
-        $FormattedTVShowName = $TVShowInfo.name -replace '^(the|a|an) (.*)$', '$2, $1'
+        $tvShowFolderName = if ($firstAiredYear) {
+            "$formattedTVShowName ($firstAiredYear)"
+        }
+        else {
+            $formattedTVShowName
+        }
+        Write-Debug "TV Show Folder Name: $tvShowFolderName"
 
-        # Remove Colon from the Name; Not a Supported Filename Character on Windows
-        $FormattedTVShowName = $FormattedTVShowName -Replace (': ', ' - ')
+        $parentDir = Split-Path -Path $resolvedFolderPath -Parent
+        $updatedFolderPath = Join-Path -Path $parentDir -ChildPath $tvShowFolderName
 
-        # Replace Open Parentheses with Dash
-        $FormattedTVShowName = $FormattedTVShowName -Replace (' \(', ' - ')
-
-        # Remove Special Characters Not Supported On Different Operating Systems As Valid Filename Characters.
-        $FormattedTVShowName = $FormattedTVShowName -Replace '[?(){}]'
-
-        # Remove Colon from the Name; Not a Supported Windows Filename Character.
-        $FormattedTVShowName = $FormattedTVShowName -replace "[$InvalidFileNameChars]", ''
-
-        # Replace any Multiple Spaces with a Single Space
-        $FormattedTVShowName = $FormattedTVShowName -Replace ('\s+', ' ')
-
-        # Grab Only the Year from the First Aired Date
-        $FirstAiredYear = $TVShowInfo.first_air_date.Split('-')[0]
-
-        # Put TV Show Folder Name String Together.
-        $TVShowFolderName = "$($FormattedTVShowName) ($FirstAiredYear)"
-        Write-Debug "TV Show Folder Name: $TVShowFolderName"
-
-        # Define Variable for Path to Newly Named Folder
-        $UpdatedFolderPath = (
-            Join-Path -Path (Split-Path -Path $FolderPath -Parent
-            ) -ChildPath $TVShowFolderName)
-
-        # Checks Folder Name is Different From New Name
-        if ($(Split-Path -Path $FolderPath -Leaf) -ne $TVShowFolderName) {
-            # Verify New Name Folder Doesn't Already Exists
-            if (-not (Test-Path $UpdatedFolderPath)) {
-                # Rename TV Show Folder
-                Rename-Item -Path $FolderPath -NewName $TVShowFolderName
+        # Rename the root TV show folder if its name does not match the formatted title/year
+        if ((Split-Path -Path $resolvedFolderPath -Leaf) -ne $tvShowFolderName) {
+            if (-not (Test-Path -LiteralPath $updatedFolderPath)) {
+                if ($PSCmdlet.ShouldProcess($resolvedFolderPath, "Rename TV show folder to '$tvShowFolderName'")) {
+                    Rename-Item -LiteralPath $resolvedFolderPath -NewName $tvShowFolderName -ErrorAction Stop
+                }
             }
             else {
-                $ErrorMessage = "Folder already exists named '$UpdatedFolderPath' `r`n" +
-                "Please remove or rename existing folder then rerun the script."
-                Write-Error $ErrorMessage -ErrorAction Stop
+                $errorMessage = "Folder already exists named '$updatedFolderPath'`r`n" +
+                    'Please remove or rename existing folder then rerun the script.'
+                Write-Error $errorMessage -ErrorAction Stop
             }
         }
 
-        # Processes the Season Data in the TV Show Info Results
-        $TVShowInfo.seasons
-        | Sort-Object season_number
-        | ForEach-Object {
-            Write-Verbose "Processing Season $("{0:D2}" -f ([int]$_.season_number))"
+        # When running with -WhatIf, the root folder may not have been renamed yet; scan whichever exists
+        $scanRootPath = if (Test-Path -LiteralPath $updatedFolderPath) { $updatedFolderPath } else { $resolvedFolderPath }
 
-            # Create Season Folder if it Doesn't Exist with 2-Digit Season Number
-            if (-not(
-                    Test-Path -Path $(
-                        Join-Path -Path $UpdatedFolderPath `
-                            -ChildPath $("\Season {0:D2}" -f ([int]$_.season_number))
-                    )
-                )) {
-                New-Item -ItemType Directory -Path $(
-                    Join-Path -Path $UpdatedFolderPath `
-                        -ChildPath $("\Season {0:D2}" -f ([int]$_.season_number))
-                )
+        # Supported video and subtitle file extensions
+        $videoExtensions = @('.mkv', '.avi', '.mov', '.wmv', '.mp4', '.m4v', '.mpg', '.mpeg', '.flv')
+        $subtitleExtensions = @('.srt', '.smi', '.ssa', '.ass', '.vtt', '.vobsub', '.pgs')
+
+        # Scan the folder tree once upfront instead of re-traversing for every episode
+        $allItems = @(Get-ChildItem -LiteralPath $scanRootPath -Recurse)
+        $remainingVideoFiles = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
+        $remainingSubtitleItems = [System.Collections.Generic.List[System.IO.FileSystemInfo]]::new()
+
+        # Sort files before directories so standalone subtitle files are handled prior to subtitle directories
+        foreach ($item in ($allItems | Sort-Object PSIsContainer)) {
+            if (-not $item.PSIsContainer -and $item.Extension.ToLowerInvariant() -in $videoExtensions) {
+                $remainingVideoFiles.Add([System.IO.FileInfo]$item)
+            }
+            elseif ($item.PSIsContainer -or $item.Extension.ToLowerInvariant() -in $subtitleExtensions) {
+                $remainingSubtitleItems.Add($item)
+            }
+        }
+
+        # Iterate through each season in chronological order
+        foreach ($season in ($tvShowInfo.seasons | Sort-Object season_number)) {
+            $seasonNumber = [int]$season.season_number
+            $seasonFolderName = 'Season {0:D2}' -f $seasonNumber
+            Write-Verbose "Processing $seasonFolderName"
+
+            # Ensure the target Season XX folder exists
+            $seasonFolderPath = Join-Path -Path $updatedFolderPath -ChildPath $seasonFolderName
+            if (-not (Test-Path -LiteralPath $seasonFolderPath)) {
+                if ($PSCmdlet.ShouldProcess($seasonFolderPath, 'Create season directory')) {
+                    $null = New-Item -ItemType Directory -Path $seasonFolderPath -ErrorAction Stop
+                }
             }
 
-            # Define Parameters to be Used in Get-TheMovieDBTVShowSeasonInfo Function
-            $Params = @{
-                TVShowID     = $TVShowID
-                SeasonNumber = $_.season_number
-                APIKey       = $TheMovieDB_API
-                BaseURL      = $BaseURL
+            # Fetch episodes for this season; warn and continue if a special/unannounced season lacks API data
+            try {
+                $seasonInfo = Get-TheMovieDBTVShowSeasonInfo -TVShowID $TVShowID -SeasonNumber $seasonNumber -APIKey $TheMovieDB_API -BaseURL $BaseURL
             }
-            # Call API to Get Season Info and Processes Data on the Episodes
-            (Get-TheMovieDBTVShowSeasonInfo @Params).episodes
-            | Sort-Object episode_number
-            | ForEach-Object {
-                # Creates String for Specifying 2-Digit Season and Episode Numbers
-                $FullEpisodeNumber =
-                $("S{0:D2}" -f ([int]$_.season_number)) +
-                $(if (-not($NoSeparator)) { $Separator }) +
-                $("E{0:D2}" -f ([int]$_.episode_number))
-                Write-Verbose "Processing Episode $FullEpisodeNumber"
+            catch {
+                Write-Warning "Unable to retrieve info for $seasonFolderName (TVShowID $TVShowID): $_"
+                continue
+            }
 
-                # Assign Episode Name to Variable
-                $EpisodeTitle = $_.name
-                Write-Debug "Original Episode Title: $EpisodeTitle"
+            foreach ($episode in ($seasonInfo.episodes | Sort-Object episode_number)) {
+                # Build formatted season/episode token (e.g. 'S01.E02' or 'S01E02')
+                $sep = if ($NoSeparator) { '' } else { $Separator }
+                $fullEpisodeNumber = ('S{0:D2}' -f [int]$episode.season_number) + $sep + ('E{0:D2}' -f [int]$episode.episode_number)
+                Write-Verbose "Processing Episode $fullEpisodeNumber"
 
-                # Replace Colon at End of String with a Dash
-                $EpisodeTitle = $EpisodeTitle -Replace (': ', ' - ')
+                # Sanitize episode title (preserving standalone colons with U+A789)
+                $episodeTitle = Format-SafeFileName -Name $episode.name -UseUnicodeColon
+                Write-Debug "Filtered Episode Title: $episodeTitle"
 
-                # Replace Colon in Middle of String with Unicode Colon Character
-                $EpisodeTitle = $EpisodeTitle -Replace (':', '꞉')
+                $episodeBaseName = ($formattedTVShowName, $fullEpisodeNumber, $episodeTitle -join ' ').Trim()
 
-                # Replace Open Parentheses with Dash
-                $EpisodeTitle = $EpisodeTitle -Replace (' \(', ' - ')
+                # Rename and move matching video files for this episode
+                $matchedVideos = @(Find-FileByEpisodeNumber -FileList $remainingVideoFiles -FullEpisodeNumber $fullEpisodeNumber)
+                foreach ($videoFile in $matchedVideos) {
+                    Write-Verbose "Episode file found: `"$($videoFile.FullName)`""
+                    $newName = $episodeBaseName + $videoFile.Extension
+                    $currentFile = $videoFile
 
-                # Remove Special Characters Not Supported On Different Operating Systems
-                # to Valid Filename Characters.
-                $EpisodeTitle = $EpisodeTitle -Replace '[?(){}]'
-
-                # Verify No Invalid Filename Characters in Episode Name
-                $EpisodeTitle = $EpisodeTitle -replace "[$InvalidFileNameChars]", ''
-                Write-Debug "Filtered Episode Title: $EpisodeTitle"
-
-                # Finds the Correct Episode File by Matching Season & Episode Number
-                $videoFiles = Get-ChildItem -Path $UpdatedFolderPath -File -Recurse
-                | Where-Object {
-                    # Filter results to only contain following video files formats.
-                    $_.Extension -in @(
-                        '.mkv',
-                        '.avi',
-                        '.mov',
-                        '.wmv',
-                        '.mp4',
-                        '.m4v',
-                        '.mpg',
-                        '.mpeg',
-                        '.flv'
-                    )
-                }
-                
-                # Finds the Correct Episode File by Matching Season & Episode Number
-                Find-FileByEpisodeNumber -fileList $videoFiles -FullEpisodeNumber $FullEpisodeNumber
-                # Rename the File Found to Correct Name Format
-                | ForEach-Object {
-                    Write-Verbose "Episode file found: `"$($_.FullName)`""
-                    $NewName = (
-                        $FormattedTVShowName, $FullEpisodeNumber, $EpisodeTitle -join ' '
-                    ) + $($_.extension)
-                    # Verify file needs to be renamed.
-                    if ($NewName -cne $_.Name ) {
-                        Write-Verbose "Renamed Filename: `"$($_.Name)`" to `"$NewName`"."
-                        try {
-                            Rename-Item -Path $_ -NewName $NewName -ErrorAction Stop -PassThru
-                        }
-                        catch {
-                            Write-Error -Message "Unable to Rename $($_.Name) to $NewName. `n $_"
-                        }
-                    }
-                }
-                # Moves File to Correct Season Folder
-                | Move-Item -Destination $(
-                    Join-Path -Path $UpdatedFolderPath `
-                        -ChildPath $(
-                        "Season {0:D2}" -f ([int]$FullEpisodeNumber.Substring(1, 2))
-                    )
-                ) -ErrorAction continue
-
-                # Does the same lookup process as above, this time looking for subtitle files.
-                $subtitleList = Get-ChildItem -Path $UpdatedFolderPath -Recurse
-                # Filter Results to Ether Directories or Files with Subtitle Files Extensions
-                | Where-Object {
-                    $_.PSIsContainer -eq $true -or
-                    $_.Extension -in @(
-                        '.srt',
-                        '.smi',
-                        '.ssa',
-                        '.ass',
-                        '.vtt',
-                        '.vobsub',
-                        '.pgs'
-                    )
-                }
-                # Process Files First so it Doesn't Have Problems with the Folder Subtitle Files Rename Process
-                | Sort-Object PSIsContainer
-                
-                # Grab Result that Matches the Season and Episode Number being Processed
-                Find-FileByEpisodeNumber -fileList $subtitleList -FullEpisodeNumber $FullEpisodeNumber
-                | ForEach-Object {
-                    # Check if Currently ProcessedS Object is a Directory or File
-                    if ($_.PSIsContainer) {
-                        Write-Verbose "Currently Processing $_.Name Subtitle Directory"
-                        # Grab List of Files in that Directory.
-                        $_ | Get-ChildItem
-                        # Filter out Wrong or Broken Subtitle Files, but keeps 0KB for Testing
-                        | Where-Object { $_.Length -eq 0kb -or $_.Length -gt 5kb }
-                        | Sort-Object $_.Name
-                        | ForEach-Object -Begin { $count = 1 } -Process {
-                            # Replace "English" with "en"
-                            $SubtitleName = (
-                                $_.BaseName.Replace('English', 'en')
-                            ) + $(if ($count -gt 1) { ".$count" })
-                            # Grabs Episode Name
-                            $EpisodeName = ($TVShowInfo.name, $FullEpisodeNumber, $EpisodeTitle -join ' ')
-                            # Combines the strings
-                            $NewName = ($EpisodeName, $SubtitleName -join '.') + $($_.extension)
-
-                            # Renames the Files Found
+                    if ($newName -cne $videoFile.Name) {
+                        Write-Verbose "Renaming `"$($videoFile.Name)`" to `"$newName`"."
+                        if ($PSCmdlet.ShouldProcess($videoFile.FullName, "Rename to '$newName'")) {
                             try {
-                                Rename-Item -Path $_ -NewName $NewName -ErrorAction Stop -PassThru
-                                Write-Debug "Renamed Subtitle Filename: $NewName"
+                                $currentFile = Rename-Item -LiteralPath $videoFile.FullName -NewName $newName -ErrorAction Stop -PassThru
                             }
                             catch {
-                                $Message = "Unable to Rename / Move file to $EpisodeName. `n$_."
-                                Write-Error -Message $Message
+                                Write-Error -Message "Unable to rename '$($videoFile.Name)' to '$newName'.`n$_"
+                                continue
+                            }
+                        }
+                    }
+
+                    # Move into the season folder if not already located there
+                    if ($currentFile.DirectoryName -ne $seasonFolderPath) {
+                        if ($PSCmdlet.ShouldProcess($currentFile.FullName, "Move to '$seasonFolderPath'")) {
+                            try {
+                                Move-Item -LiteralPath $currentFile.FullName -Destination $seasonFolderPath -ErrorAction Stop
+                            }
+                            catch {
+                                Write-Error -Message "Unable to move '$($currentFile.FullName)' to '$seasonFolderPath'.`n$_"
+                            }
+                        }
+                    }
+
+                    # Remove processed video from remaining candidates so it cannot match again
+                    $null = $remainingVideoFiles.Remove($videoFile)
+                }
+
+                # Rename and move matching subtitle files or episode subtitle folders
+                $matchedSubtitles = @(Find-FileByEpisodeNumber -FileList $remainingSubtitleItems -FullEpisodeNumber $fullEpisodeNumber)
+                foreach ($subItem in $matchedSubtitles) {
+                    if ($subItem.PSIsContainer) {
+                        # Subtitle folder (e.g. Subs/S01E01/): keep 0KB test files or valid (>5KB) subtitle files
+                        Write-Verbose "Processing $($subItem.Name) subtitle directory"
+                        $subFiles = Get-ChildItem -LiteralPath $subItem.FullName -File |
+                            Where-Object { $_.Length -eq 0kb -or $_.Length -gt 5kb } |
+                            Sort-Object Name
+
+                        $subCount = 1
+                        foreach ($subFile in $subFiles) {
+                            # Shorten 'English' to 'en' and disambiguate multiple tracks with a numeric suffix
+                            $subtitleName = ($subFile.BaseName -replace 'English', 'en') + $(if ($subCount -gt 1) { ".$subCount" })
+                            $newName = ($episodeBaseName, $subtitleName -join '.') + $subFile.Extension
+                            $currentSub = $subFile
+
+                            if ($newName -cne $subFile.Name) {
+                                if ($PSCmdlet.ShouldProcess($subFile.FullName, "Rename subtitle to '$newName'")) {
+                                    try {
+                                        $currentSub = Rename-Item -LiteralPath $subFile.FullName -NewName $newName -ErrorAction Stop -PassThru
+                                        Write-Debug "Renamed Subtitle Filename: $newName"
+                                    }
+                                    catch {
+                                        Write-Error -Message "Unable to rename subtitle '$($subFile.Name)' to '$newName'.`n$_"
+                                        $subCount++
+                                        continue
+                                    }
+                                }
                             }
 
-                            # Increment Count Counter
-                            $count++
-                        }
-                    }
-                    # Results is a file.
-                    else {
-                        # # Replace "English" with "en"
-                        # $SubtitleName = ($_.BaseName.Replace('English','en'))
-                        # Grabs Episode Name
-                        $EpisodeName = ($TVShowInfo.name, $FullEpisodeNumber, $EpisodeTitle -join ' ')
-                        # Assigns the New Name to a Variable
-                        $NewName = $EpisodeName + $_.extension
+                            if ($currentSub.DirectoryName -ne $seasonFolderPath) {
+                                if ($PSCmdlet.ShouldProcess($currentSub.FullName, "Move subtitle to '$seasonFolderPath'")) {
+                                    try {
+                                        Move-Item -LiteralPath $currentSub.FullName -Destination $seasonFolderPath -ErrorAction Stop
+                                    }
+                                    catch {
+                                        Write-Error -Message "Unable to move subtitle '$($currentSub.FullName)' to '$seasonFolderPath'.`n$_"
+                                    }
+                                }
+                            }
 
-                        # Renames the Files
-                        try {
-                            Rename-Item -Path $_ -NewName $NewName -ErrorAction Stop -PassThru
-                            Write-Debug "Renamed Subtitle File: $NewName"
-                        }
-                        catch {
-                            Write-Error -Message "Unable to Rename $($_.Name) to $NewName. `n $_"
+                            $subCount++
                         }
                     }
+                    else {
+                        # Standalone subtitle file: preserve trailing language/hearing-impaired tags (e.g. .en, .en.forced)
+                        $langSuffix = ''
+                        if ($subItem.BaseName -match '(\.[a-z]{2,3}(?:\.(?:forced|sdh|cc))?)$') {
+                            $langSuffix = $Matches[1]
+                        }
+
+                        $newName = "$episodeBaseName$langSuffix$($subItem.Extension)"
+                        $currentSub = $subItem
+
+                        if ($newName -cne $subItem.Name) {
+                            if ($PSCmdlet.ShouldProcess($subItem.FullName, "Rename subtitle to '$newName'")) {
+                                try {
+                                    $currentSub = Rename-Item -LiteralPath $subItem.FullName -NewName $newName -ErrorAction Stop -PassThru
+                                    Write-Debug "Renamed Subtitle File: $newName"
+                                }
+                                catch {
+                                    Write-Error -Message "Unable to rename '$($subItem.Name)' to '$newName'.`n$_"
+                                    continue
+                                }
+                            }
+                        }
+
+                        if ($currentSub.DirectoryName -ne $seasonFolderPath) {
+                            if ($PSCmdlet.ShouldProcess($currentSub.FullName, "Move subtitle to '$seasonFolderPath'")) {
+                                try {
+                                    Move-Item -LiteralPath $currentSub.FullName -Destination $seasonFolderPath -ErrorAction Stop
+                                }
+                                catch {
+                                    Write-Error -Message "Unable to move subtitle '$($currentSub.FullName)' to '$seasonFolderPath'.`n$_"
+                                }
+                            }
+                        }
+                    }
+
+                    # Remove processed subtitle item from remaining candidates
+                    $null = $remainingSubtitleItems.Remove($subItem)
                 }
-                # Moves File to Correct Season Folder
-                | Move-Item -Destination $(
-                    Join-Path -Path $UpdatedFolderPath `
-                        -ChildPath $(
-                        "Season {0:D2}" -f ([int]$FullEpisodeNumber.Substring(1, 2))
-                    )
-                ) -ErrorAction continue
             }
         }
     }
 
     end {
-        # Removes Empty Folders
-        Write-Verbose "Remove Empty Folders"
-        Remove-EmptyDirectories $UpdatedFolderPath
-
-        # Return Successful Exit Code
-        exit 0
+        # Clean up empty folders left behind after moving episodes and subtitles
+        if ($updatedFolderPath -and (Test-Path -LiteralPath $updatedFolderPath)) {
+            Write-Verbose 'Removing Empty Folders'
+            Remove-EmptyDirectories -Path $updatedFolderPath
+        }
     }
 }

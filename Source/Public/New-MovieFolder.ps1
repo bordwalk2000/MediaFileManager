@@ -1,18 +1,19 @@
 <#
 .SYNOPSIS
-Creates new movie folders in specified watch directories based on movie data from TheMovieDB.
+Creates new movie folders in specified output directory based on movie data from TheMovieDB.
 
 .DESCRIPTION
-This function scans specified watch directories for newly created folders within a defined period and uses TheMovieDB API to create properly formatted movie folder names. It then creates these movie folders in the specified output directory, including necessary subfolders.
+This function scans specified watch directories for newly created folders within a defined period and uses TheMovieDB API to create properly formatted movie folder names.
+It then creates these movie folders in the specified output directory, including necessary subfolders.
 
 .PARAMETER WatchDirectory
-The directories where new movie folders will be created. This parameter is mandatory and must be a valid path.
+The directories to scan for movie folders.  This parameter is mandatory and must contain valid directory paths.
 
 .PARAMETER OutputDirectory
-Path to the location of transcoded movie folders ready to be moved. This parameter is mandatory and must be a valid directory.
+Path to the location where formatted movie folders will be created. This parameter is mandatory and must be a valid directory.
 
 .PARAMETER LastCreatedDaysAgo
-Skip folders that have LastWriteTime less than this many days ago. The default value is 7 days.
+Skip folders whose CreationTime is older than this many days ago. The default value is 7 days.
 
 .PARAMETER TheMovieDB_API
 The API key used to authenticate with TheMovieDB API. This parameter is mandatory.
@@ -23,14 +24,10 @@ New-MovieFolder -WatchDirectory "C:\Movies\Watch" -OutputDirectory "D:\Movies" -
 This command scans the "C:\Movies\Watch" directory for newly created folders, uses TheMovieDB API to format movie folder names, and creates these folders in the "D:\Movies" directory.
 
 .INPUTS
-[String[]] $WatchDirectory
-[IO.DirectoryInfo] $OutputDirectory
-[int] $LastCreatedDaysAgo
-[string] $TheMovieDB_API
+None. You cannot pipe objects to New-MovieFolder.
 
 .OUTPUTS
-System.Void
-This function does not return any output.
+None. Writes status messages when directories are created.
 
 .NOTES
 Author: Bradley Herbst
@@ -39,88 +36,70 @@ Created: July 26, 2024
 The function uses Get-MovieFolderName and New-MovieSubFolders to create and organize movie folders.
 Ensure that the API key is valid and has the necessary permissions.
 #>
-
 Function New-MovieFolder {
+    [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(
             Mandatory,
-            HelpMessage = "The directories where new movie folders will be created."
+            HelpMessage = 'The directories to scan for movie folders.'
         )]
-        [ValidateScript(
-            {
-                Test-Path -Path $_
-            }
-        )]
-        [String[]]
+        [ValidateScript({ Test-Path -LiteralPath $_ -PathType Container })]
+        [string[]]
         $WatchDirectory,
 
         [Parameter(
             Mandatory,
-            HelpMessage = "Path to the location of transcoded movie folders ready to be moved."
+            HelpMessage = 'Path to the location where formatted movie folders will be created.'
         )]
-        [ValidateScript(
-            {
-                Test-Path -Path $_
-            }
-        )]
-        [IO.DirectoryInfo]
+        [ValidateScript({ Test-Path -LiteralPath $_ -PathType Container })]
+        [string]
         $OutputDirectory,
 
         [Parameter(
-            HelpMessage = "Skip folders that have LastWriteTime less than this many hours ago."
+            HelpMessage = 'Only process folders created within this many days ago.'
         )]
+        [ValidateRange(0, [int]::MaxValue)]
         [int]
         $LastCreatedDaysAgo = 7,
 
-        [Parameter(
-            Mandatory
-        )]
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
         [string]
         $TheMovieDB_API
     )
 
-    # Get List of Folders in the $WatchDirectory folders that were created less than $LastCreatedDaysAgo.
-    $MovieFolderList = Get-ChildItem -Path $WatchDirectory -Directory
-    | Where-Object CreationTime -gt (Get-Date).AddDays(-$LastCreatedDaysAgo)
+    # Resolve watch and output directories relative to PowerShell's current location ($PWD)
+    $resolvedWatchDirs = @($WatchDirectory | ForEach-Object { (Resolve-Path -LiteralPath $_).ProviderPath })
+    $resolvedOutputDir = (Resolve-Path -LiteralPath $OutputDirectory).ProviderPath
+    $cutoffDate = (Get-Date).AddDays(-$LastCreatedDaysAgo)
 
-    foreach ($Movie in $MovieFolderList) {
-        # Define parameters for Get-MovieFolderName function
-        $params = @{
-            MovieSearchString = $Movie.Name.Trim()
-            TheMovieDB_API    = $TheMovieDB_API
-        }
+    # Find newly created movie folders inside the watch directories
+    $movieFolderList = Get-ChildItem -LiteralPath $resolvedWatchDirs -Directory |
+        Where-Object CreationTime -gt $cutoffDate
 
-        # Verify Get-MovieFolderName returns results.
-        if ( -not(Get-MovieFolderName @params -OutVariable MovieFolderName) ) {
-            Write-Error "Unable to create movie folder for $($Movie.Name.Trim())."
+    foreach ($movie in $movieFolderList) {
+        # Look up the formatted movie folder name via TMDb
+        $movieSearch = $movie.Name.Trim()
+        $movieFolderName = Get-MovieFolderName -MovieSearchString $movieSearch -TheMovieDB_API $TheMovieDB_API
+
+        if (-not $movieFolderName) {
+            Write-Error "Unable to create movie folder for '$movieSearch'."
             continue
         }
 
-        $params = @{
-            Path        = $OutputDirectory
-            ChildPath   = "$MovieFolderName"
-            Resolve     = $true
-            OutVariable = 'NewMovieFolderPath'
-            ErrorAction = 'SilentlyContinue'
-        }
+        $newMovieFolderPath = Join-Path -Path $resolvedOutputDir -ChildPath $movieFolderName
 
-        # Define path where folder is going to be created & check if it exists.
-        if (Join-Path @params) {
-            # Create movie subfolder directories in already created directory.
-            New-MovieSubFolders -SaveLocation "$NewMovieFolderPath" | Out-Null
+        if (Test-Path -LiteralPath $newMovieFolderPath) {
+            # Folder already exists; ensure all special features subfolders exist inside it
+            New-MovieSubFolders -SaveLocation $newMovieFolderPath
         }
         else {
-            # Define params for creating new movie directory folder.
-            $params = @{
-                Path        = $OutputDirectory
-                Name        = "$MovieFolderName"
-                ItemType    = 'Directory'
-                ErrorAction = 'SilentlyContinue'
+            # Create the new formatted movie folder and populate its special features subfolders
+            if ($PSCmdlet.ShouldProcess($newMovieFolderPath, 'Create movie folder and subfolders')) {
+                $null = New-Item -Path ([WildcardPattern]::Escape($resolvedOutputDir)) -Name $movieFolderName -ItemType Directory -ErrorAction Stop
+                Write-Output "Created `"$movieFolderName`" directory."
+                New-MovieSubFolders -SaveLocation $newMovieFolderPath
             }
-
-            # Create movie directory and then creates movie subfolder directories
-            Write-Output "Created `"$MovieFolderName`" directory."
-            New-Item @params | New-MovieSubFolders | Out-Null
         }
     }
 }

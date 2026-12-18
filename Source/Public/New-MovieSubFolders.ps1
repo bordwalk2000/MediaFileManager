@@ -3,13 +3,14 @@
 Creates a new movie folder structure with predefined subfolders.
 
 .DESCRIPTION
-This function creates a new parent movie folder and a set of predefined subfolders for special features such as 'Behind The Scenes', 'Deleted Scenes', 'Featurettes', and others. The parent folder is created at the specified location.
+This function creates an optional parent movie folder and a set of predefined subfolders for special
+features such as 'Behind The Scenes', 'Deleted Scenes', 'Featurettes', and others at the specified location.
 
 .PARAMETER MovieFolderName
-The name of the movie folder to be created.
+The optional name of the movie folder to be created inside SaveLocation.
 
 .PARAMETER SaveLocation
-The path where the movie folder and its subfolders will be created. This is a mandatory parameter.
+The path where the movie folder and/or its subfolders will be created. This parameter is mandatory.
 
 .EXAMPLE
 New-MovieSubFolders -MovieFolderName "NewMovie" -SaveLocation "C:\Movies"
@@ -26,6 +27,12 @@ Author: Bradley Herbst
 Created: Oct 13, 2021
 #>
 Function New-MovieSubFolders {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+        'PSUseSingularNouns',
+        '',
+        Justification = 'Preserves existing exported cmdlet name for backward compatibility.'
+    )]
+    [CmdletBinding(SupportsShouldProcess)]
     param (
         [Parameter()]
         [string]
@@ -36,68 +43,53 @@ Function New-MovieSubFolders {
             Position = 0,
             ValueFromPipeline,
             ValueFromPipelineByPropertyName,
-            HelpMessage = "Path to create the empty movie folders."
+            HelpMessage = 'Path to create the empty movie folders.'
         )]
-        [Alias("PSPath")]
-        [ValidateScript(
-            {
-                Test-Path -Path $_
-            }
-        )]
-        [IO.DirectoryInfo]
+        [Alias('PSPath')]
+        [ValidateScript({ Test-Path -LiteralPath $_ -PathType Container })]
+        [string]
         $SaveLocation
     )
 
-    # Define params for New-Item for movie folder name directory.
-    $params = @{
-        ItemType    = "Directory"
-        Name        = $MovieFolderName
-        Path        = $SaveLocation
-        ErrorAction = "SilentlyContinue"
+    begin {
+        # Standard Plex/Jellyfin extras subfolder names
+        $folders = @(
+            'Behind The Scenes',
+            'Deleted Scenes',
+            'Featurettes',
+            'Interviews',
+            'Scenes',
+            'Shorts',
+            'Trailers',
+            'Other'
+        )
     }
 
-    # Remove empty items from params
-    foreach ($Key in @($params.Keys)) {
-        if (-not $params[$Key]) {
-            $params.Remove($Key)
+    process {
+        # Resolve target parent directory against PowerShell's current location ($PWD)
+        $resolvedSaveLocation = (Resolve-Path -LiteralPath $SaveLocation).ProviderPath
+        $targetRoot = if (-not [string]::IsNullOrWhiteSpace($MovieFolderName)) {
+            Join-Path -Path $resolvedSaveLocation -ChildPath $MovieFolderName
         }
-    }
-
-    #Create Parent Folder
-    New-Item @params
-
-    #Define Special Features Folders
-    $Folders = 'Behind The Scenes',
-    'Deleted Scenes',
-    'Featurettes',
-    'Interviews',
-    'Scenes',
-    'Shorts',
-    'Trailers',
-    'Other'
-
-    #Create Special Features Folders
-    foreach ($Folder in $Folders) {
-        $params = @{
-            ItemType    = "Directory"
-            Path        = $MovieFolderName
-            Name        = $Folder
-            ErrorAction = "SilentlyContinue"
+        else {
+            $resolvedSaveLocation
         }
 
-        # Remove empty items from params
-        foreach ($Key in @($Params.Keys)) {
-            if (-not $Params[$Key]) {
-                $Params.Remove($Key)
+        # Create the movie root folder if -MovieFolderName was given and doesn't already exist
+        if (-not (Test-Path -LiteralPath $targetRoot)) {
+            if ($PSCmdlet.ShouldProcess($targetRoot, 'Create movie directory')) {
+                $null = New-Item -ItemType Directory -Path ([WildcardPattern]::Escape($resolvedSaveLocation)) -Name $MovieFolderName -ErrorAction Stop
             }
         }
 
-        # Check if $SaveLocation is defined and if so add it.
-        if ($SaveLocation) {
-            $params.Path = (Join-Path $SaveLocation $MovieFolderName)
+        # Create each missing special features subfolder under the target movie directory
+        foreach ($folder in $folders) {
+            $subFolderPath = Join-Path -Path $targetRoot -ChildPath $folder
+            if (-not (Test-Path -LiteralPath $subFolderPath)) {
+                if ($PSCmdlet.ShouldProcess($subFolderPath, 'Create special features subfolder')) {
+                    $null = New-Item -ItemType Directory -Path ([WildcardPattern]::Escape($targetRoot)) -Name $folder -ErrorAction Stop
+                }
+            }
         }
-
-        # Create subfolders
-        New-Item @params
     }
 }

@@ -5,13 +5,13 @@ Moves transcoded movie folders to the appropriate Movies directory.
 .DESCRIPTION
 This function moves transcoded movie folders to the Movies directory located on fixed volumes.
 It ensures that only folders with files that haven't been modified in the last specified hours
-are moved.  Empty folders are removed during the process.
+are moved. Empty folders are removed during the process.
 
 .PARAMETER TranscodedFolder
 Specifies the path to the location of transcoded movie folders ready to be moved.
 
 .PARAMETER MovieDirectoryLocations
-Specifies the path to the locations of destination movie folders ready to be moved.
+Specifies the path to the locations of destination movie directories (e.g. folders containing A-C, 0-9).
 
 .PARAMETER HoursLastWrite
 Specifies the number of hours to skip folders that have LastWriteTime set to less than this many
@@ -34,104 +34,107 @@ Author: Bradley Herbst
 Created: Oct 13, 2021
 #>
 Function Move-TranscodedMovies {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+        'PSUseSingularNouns',
+        '',
+        Justification = 'Preserves existing exported cmdlet name for backward compatibility.'
+    )]
+    [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(
             Mandatory,
             Position = 0,
-            HelpMessage = "Path to the location of transcoded movie folders ready to be moved."
+            HelpMessage = 'Path to the location of transcoded movie folders ready to be moved.'
         )]
-        [ValidateScript(
-            {
-                Test-Path -Path $_
-            }
-        )]
-        [IO.DirectoryInfo] $TranscodedFolder,
+        [ValidateScript({ Test-Path -LiteralPath $_ -PathType Container })]
+        [string]
+        $TranscodedFolder,
 
         [Parameter(
-            HelpMessage = "The directory path that contain the movie letters directories (ex. A-C, 0-9)."
+            HelpMessage = 'The directory path that contains the movie letter directories (ex. A-C, 0-9).'
         )]
-        [ValidateScript(
-            {
-                Test-Path -Path $_
-            }
-        )]
-        [String[]] $MovieDirectoryLocations,
+        [ValidateScript({ Test-Path -LiteralPath $_ -PathType Container })]
+        [string[]]
+        $MovieDirectoryLocations,
 
         [Parameter(
-            HelpMessage = "Skip folders that have LastWriteTime less than this many hours ago."
+            HelpMessage = 'Skip folders that have LastWriteTime less than this many hours ago.'
         )]
-        [int] $HoursLastWrite = 20
+        [ValidateRange(0, [int]::MaxValue)]
+        [int]
+        $HoursLastWrite = 20
     )
-    begin {
-        # In Windows looked at fixed volumes to see if they contain a folder named "Movies" on the root of drive.:
-        if (-not($MovieDirectoryLocations) -and $IsWindows) {
-            $MovieDirectoryLocations = Get-Volume
-            | Where-Object { $_.DriveType -eq 'Fixed' -and (Test-Path "$($_.DriveLetter):\Movies") }
-            | Select-Object @{label = "Path"; Expression = { "$($_.DriveLetter):\Movies" } }
-        }
 
-        # If no value for $MovieDirectoryLocations variable, throw error and exit script.
-        if (-not($MovieDirectoryLocations)) {
-            Write-Error -Message '$MovieDirectoryLocations variable was not defined and could not be determined.'
-            exit 1
-        }
+    # Resolve source folder relative to PowerShell's current location ($PWD)
+    $resolvedTranscodedFolder = (Resolve-Path -LiteralPath $TranscodedFolder).ProviderPath
 
-        # Looks at the folders in each one of the Movies directories and figures out their ascii values.
-        $MovieFolders = Get-ChildItem -Path $MovieDirectoryLocations
-        # Make sure folder name matches regex value.  Which is a character followed by a dash (-) followed by another character.
-        | Where-Object Name -Match '^[A-Za-z0-9]-[A-Za-z0-9]$'
-        | Sort-Object FullName
-        | Select-Object -Unique @{label = "Name"; Expression = { $_.Name.ToUpper() } }, FullName,
-        # Get the first character ASCII value.
-        @{label = "MinASCII"; Expression = { [int[]][char[]]($_.Name).ToUpper().replace('-', '')[0] } },
-        # Get the last character ASCII value.
-        @{label = "MaxASCII"; Expression = { [int[]][char[]]($_.Name).ToUpper().replace('-', '')[1] } }
-
-        # List of movies in the TranscodedFolder directory.
-        Write-Debug "Found Movies in Folder Lists. `n$($MovieFolders | Out-String)"
-
-        # Gets list of folders that have files haven't been modified in $HoursLastWrite many hours.
-        $Transcoded = Get-ChildItem $TranscodedFolder -Directory
-        | Sort-Object FullName
-        | Where-Object { $_.GetFiles().Count -ne 0 }
-        | Where-Object {
-            $null -eq (
-                Get-ChildItem $_.FullName -File -Recurse
-                | Where-Object {
-                    $_.LastWriteTime -gt (Get-Date).AddHours(-$HoursLastWrite)
-                }
-            )
-        }
-
-        # List of found movies that can be moved.
-        Write-Debug "$($Transcoded.count) movies found to move. `n$($Transcoded.Name | Out-String)"
+    # On Windows, check fixed volumes for a root "Movies" folder when not explicitly supplied
+    if (-not $MovieDirectoryLocations -and $IsWindows) {
+        $MovieDirectoryLocations = @(
+            Get-Volume |
+                Where-Object { $_.DriveType -eq 'Fixed' -and $_.DriveLetter -and (Test-Path -LiteralPath "$($_.DriveLetter):\Movies") } |
+                ForEach-Object { "$($_.DriveLetter):\Movies" }
+        )
     }
 
-    process {
-        # Loop though Transcoded movie list.
-        foreach ($Movie in $Transcoded) {
-            Write-Verbose "Processing $($Movie.Name)"
+    # Abort cleanly if no destination library directories were provided or discovered
+    if (-not $MovieDirectoryLocations -or $MovieDirectoryLocations.Count -eq 0) {
+        Write-Error -Message '$MovieDirectoryLocations was not specified and could not be auto-discovered.' -ErrorAction Stop
+    }
 
-            # Remove Empty Folders
-            Write-Verbose "Removing Empty Folders"
-            Remove-EmptyDirectories $Movie
+    # Inspect letter-range folders (e.g. A-C, 0-9) in each Movies directory and capture ASCII bounds
+    $movieFolders = Get-ChildItem -LiteralPath $MovieDirectoryLocations -Directory |
+        Where-Object Name -Match '^[A-Za-z0-9]-[A-Za-z0-9]$' |
+        Sort-Object FullName |
+        Select-Object -Unique `
+            @{ label = 'Name'; Expression = { $_.Name.ToUpper() } },
+            FullName,
+            @{ label = 'MinASCII'; Expression = { [int][char]$_.Name.ToUpper()[0] } },
+            @{ label = 'MaxASCII'; Expression = { [int][char]$_.Name.ToUpper()[2] } }
 
-            # Move transcoded movie to correct Movie destination folder.
-            foreach ($Directory in $MovieFolders) {
-                if (
-                ([int]$Movie.Name.ToUpper()[0] -ge $Directory.MinASCII) -and
-                ([int]$Movie.Name.ToUpper()[0] -le $Directory.MaxASCII)
-                ) {
-                    # Tell where movie folder is being moved to.
-                    Write-Verbose "Destination directory $($Directory.FullName)"
+    Write-Debug "Found movie destination folders:`n$($movieFolders | Out-String)"
 
-                    # Move movie folder to destination directory and cleanup empty leftover folders.
-                    Write-Verbose "Moving $($Movie.Name) to $($Directory.FullName)"
-                    Move-Item -Path $Movie.FullName -Destination $Directory.FullName -ErrorAction Continue
-                    | Where-Object { (Get-ChildItem $_ -Recurse -File).count -eq 0 }
-                    | ForEach-Object { Remove-Item $_ -Recurse }
-                }
+    # Calculate cutoff timestamp to avoid moving movies currently being written/transcoded
+    $cutoffTime = (Get-Date).AddHours(-$HoursLastWrite)
+
+    # Select non-empty folders whose files have all been idle for at least $HoursLastWrite hours
+    $transcoded = @(
+        Get-ChildItem -LiteralPath $resolvedTranscodedFolder -Directory |
+            Sort-Object FullName |
+            Where-Object {
+                $files = @(Get-ChildItem -LiteralPath $_.FullName -File -Recurse)
+                $files.Count -gt 0 -and
+                $null -eq ($files | Where-Object { $_.LastWriteTime -gt $cutoffTime } | Select-Object -First 1)
             }
+    )
+
+    Write-Debug "$($transcoded.Count) movies found to move.`n$($transcoded.Name | Out-String)"
+
+    foreach ($movie in $transcoded) {
+        Write-Verbose "Processing $($movie.Name)"
+
+        # Clean up any empty subdirectories inside the movie folder before moving it
+        Write-Verbose 'Removing Empty Folders'
+        Remove-EmptyDirectories -Path $movie.FullName
+
+        # Match the first character of the movie folder name against each destination ASCII range
+        $firstCharAscii = [int][char]$movie.Name.ToUpper()[0]
+        $matchedDestination = $false
+
+        foreach ($directory in $movieFolders) {
+            if ($firstCharAscii -ge $directory.MinASCII -and $firstCharAscii -le $directory.MaxASCII) {
+                Write-Verbose "Moving $($movie.Name) to $($directory.FullName)"
+                if ($PSCmdlet.ShouldProcess($movie.FullName, "Move movie folder to '$($directory.FullName)'")) {
+                    Move-Item -LiteralPath $movie.FullName -Destination $directory.FullName -ErrorAction Continue
+                }
+                $matchedDestination = $true
+                # Stop checking other ranges once moved
+                break
+            }
+        }
+
+        if (-not $matchedDestination) {
+            Write-Warning "No matching letter-range folder found for '$($movie.Name)'."
         }
     }
 }
