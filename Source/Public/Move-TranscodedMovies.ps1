@@ -67,9 +67,11 @@ Function Move-TranscodedMovies {
 
     # Resolve source folder relative to PowerShell's current location ($PWD)
     $resolvedTranscodedFolder = (Resolve-Path -LiteralPath $TranscodedFolder).ProviderPath
+    Write-Verbose "Scanning transcoded folder '$resolvedTranscodedFolder' (idle cutoff: $HoursLastWrite hours)."
 
     # On Windows, check fixed volumes for a root "Movies" folder when not explicitly supplied
     if (-not $MovieDirectoryLocations -and $IsWindows) {
+        Write-Verbose 'Searching fixed Windows volumes for root Movies directories.'
         $MovieDirectoryLocations = @(
             Get-Volume |
                 Where-Object { $_.DriveType -eq 'Fixed' -and $_.DriveLetter -and (Test-Path -LiteralPath "$($_.DriveLetter):\Movies") } |
@@ -81,6 +83,8 @@ Function Move-TranscodedMovies {
     if (-not $MovieDirectoryLocations -or $MovieDirectoryLocations.Count -eq 0) {
         Write-Error -Message '$MovieDirectoryLocations was not specified and could not be auto-discovered.' -ErrorAction Stop
     }
+
+    Write-Debug "Destination movie roots: $($MovieDirectoryLocations -join ', ')"
 
     # Inspect letter-range folders (e.g. A-C, 0-9) in each Movies directory and capture ASCII bounds
     $movieFolders = Get-ChildItem -LiteralPath $MovieDirectoryLocations -Directory |
@@ -96,6 +100,7 @@ Function Move-TranscodedMovies {
 
     # Calculate cutoff timestamp to avoid moving movies currently being written/transcoded
     $cutoffTime = (Get-Date).AddHours(-$HoursLastWrite)
+    Write-Debug "Idle LastWriteTime cutoff: $($cutoffTime.ToString('o'))"
 
     # Select non-empty folders whose files have all been idle for at least $HoursLastWrite hours
     $transcoded = @(
@@ -108,6 +113,7 @@ Function Move-TranscodedMovies {
             }
     )
 
+    Write-Verbose "Found $($transcoded.Count) idle movie folder(s) ready to move."
     Write-Debug "$($transcoded.Count) movies found to move.`n$($transcoded.Name | Out-String)"
 
     foreach ($movie in $transcoded) {
@@ -119,6 +125,7 @@ Function Move-TranscodedMovies {
 
         # Match the first character of the movie folder name against each destination ASCII range
         $firstCharAscii = [int][char]$movie.Name.ToUpper()[0]
+        Write-Debug "Matching '$($movie.Name)' (leading char ASCII: $firstCharAscii) against $($movieFolders.Count) range folder(s)."
         $matchedDestination = $false
 
         foreach ($directory in $movieFolders) {

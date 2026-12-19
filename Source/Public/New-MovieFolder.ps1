@@ -73,13 +73,21 @@ Function New-MovieFolder {
     $resolvedOutputDir = (Resolve-Path -LiteralPath $OutputDirectory).ProviderPath
     $cutoffDate = (Get-Date).AddDays(-$LastCreatedDaysAgo)
 
+    Write-Verbose "Scanning watch directories for folders created in the last $LastCreatedDaysAgo day(s)."
+    Write-Debug "WatchDirs: $($resolvedWatchDirs -join ', '); OutputDir: '$resolvedOutputDir'; Cutoff: $($cutoffDate.ToString('o'))"
+
     # Find newly created movie folders inside the watch directories
-    $movieFolderList = Get-ChildItem -LiteralPath $resolvedWatchDirs -Directory |
-        Where-Object CreationTime -gt $cutoffDate
+    $movieFolderList = @(
+        Get-ChildItem -LiteralPath $resolvedWatchDirs -Directory |
+            Where-Object CreationTime -gt $cutoffDate
+    )
+
+    Write-Verbose "Found $($movieFolderList.Count) candidate movie folder(s) to process."
 
     foreach ($movie in $movieFolderList) {
         # Look up the formatted movie folder name via TMDb
         $movieSearch = $movie.Name.Trim()
+        Write-Verbose "Looking up TMDb metadata for '$movieSearch'."
         $movieFolderName = Get-MovieFolderName -MovieSearchString $movieSearch -TheMovieDB_API $TheMovieDB_API
 
         if (-not $movieFolderName) {
@@ -88,14 +96,17 @@ Function New-MovieFolder {
         }
 
         $newMovieFolderPath = Join-Path -Path $resolvedOutputDir -ChildPath $movieFolderName
+        Write-Debug "Formatted movie folder target: '$newMovieFolderPath'"
 
         if (Test-Path -LiteralPath $newMovieFolderPath) {
             # Folder already exists; ensure all special features subfolders exist inside it
+            Write-Verbose "Movie folder '$newMovieFolderPath' already exists; ensuring special features subfolders exist."
             New-MovieSubFolders -SaveLocation $newMovieFolderPath
         }
         else {
             # Create the new formatted movie folder and populate its special features subfolders
             if ($PSCmdlet.ShouldProcess($newMovieFolderPath, 'Create movie folder and subfolders')) {
+                Write-Verbose "Creating movie folder '$newMovieFolderPath'."
                 $null = New-Item -Path ([WildcardPattern]::Escape($resolvedOutputDir)) -Name $movieFolderName -ItemType Directory -ErrorAction Stop
                 Write-Output "Created `"$movieFolderName`" directory."
                 New-MovieSubFolders -SaveLocation $newMovieFolderPath

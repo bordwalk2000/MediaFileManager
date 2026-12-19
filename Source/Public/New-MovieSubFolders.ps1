@@ -75,9 +75,13 @@ Function New-MovieSubFolders {
             $resolvedSaveLocation
         }
 
+        Write-Verbose "Ensuring special features subfolders exist in '$targetRoot'."
+        Write-Debug "SaveLocation='$resolvedSaveLocation'; MovieFolderName='$MovieFolderName'; TargetRoot='$targetRoot'"
+
         # Create the movie root folder if -MovieFolderName was given and doesn't already exist
         if (-not (Test-Path -LiteralPath $targetRoot)) {
             if ($PSCmdlet.ShouldProcess($targetRoot, 'Create movie directory')) {
+                Write-Verbose "Creating movie directory '$targetRoot'."
                 $null = New-Item -ItemType Directory -Path ([WildcardPattern]::Escape($resolvedSaveLocation)) -Name $MovieFolderName -ErrorAction Stop
             }
         }
@@ -87,8 +91,12 @@ Function New-MovieSubFolders {
             $subFolderPath = Join-Path -Path $targetRoot -ChildPath $folder
             if (-not (Test-Path -LiteralPath $subFolderPath)) {
                 if ($PSCmdlet.ShouldProcess($subFolderPath, 'Create special features subfolder')) {
+                    Write-Verbose "Creating subfolder '$subFolderPath'."
                     $null = New-Item -ItemType Directory -Path ([WildcardPattern]::Escape($targetRoot)) -Name $folder -ErrorAction Stop
                 }
+            }
+            else {
+                Write-Debug "Subfolder '$subFolderPath' already exists; skipping."
             }
         }
     }

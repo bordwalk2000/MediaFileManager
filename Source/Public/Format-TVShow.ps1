@@ -86,6 +86,7 @@ Function Format-TVShow {
     process {
         # Resolve against PowerShell's current location ($PWD) rather than .NET process CWD
         $resolvedFolderPath = (Resolve-Path -LiteralPath $FolderPath).ProviderPath
+        Write-Verbose "Starting Format-TVShow on '$resolvedFolderPath'."
 
         # Verify API connection before modifying any files
         try {
@@ -119,6 +120,7 @@ Function Format-TVShow {
             }
 
             $searchString = ($folderName -replace '\s\(\d{4}\)', '').Trim()
+            Write-Verbose "Searching TMDb for TV show '$searchString'$(if ($yearSearch) { " (Year: $yearSearch)" })."
 
             $searchParams = @{
                 APIKey       = $TheMovieDB_API
@@ -160,6 +162,7 @@ Function Format-TVShow {
         if ((Split-Path -Path $resolvedFolderPath -Leaf) -ne $tvShowFolderName) {
             if (-not (Test-Path -LiteralPath $updatedFolderPath)) {
                 if ($PSCmdlet.ShouldProcess($resolvedFolderPath, "Rename TV show folder to '$tvShowFolderName'")) {
+                    Write-Verbose "Renaming TV show folder to '$tvShowFolderName'."
                     Rename-Item -LiteralPath $resolvedFolderPath -NewName $tvShowFolderName -ErrorAction Stop
                 }
             }
@@ -169,9 +172,13 @@ Function Format-TVShow {
                 Write-Error $errorMessage -ErrorAction Stop
             }
         }
+        else {
+            Write-Debug "TV show root folder already matches '$tvShowFolderName'."
+        }
 
         # When running with -WhatIf, the root folder may not have been renamed yet; scan whichever exists
         $scanRootPath = if (Test-Path -LiteralPath $updatedFolderPath) { $updatedFolderPath } else { $resolvedFolderPath }
+        Write-Verbose "Scanning '$scanRootPath' for video and subtitle files."
 
         # Supported video and subtitle file extensions
         $videoExtensions = @('.mkv', '.avi', '.mov', '.wmv', '.mp4', '.m4v', '.mpg', '.mpeg', '.flv')
@@ -192,6 +199,8 @@ Function Format-TVShow {
             }
         }
 
+        Write-Debug "Pre-scan indexed $($remainingVideoFiles.Count) video file(s) and $($remainingSubtitleItems.Count) subtitle item(s)."
+
         # Iterate through each season in chronological order
         foreach ($season in ($tvShowInfo.seasons | Sort-Object season_number)) {
             $seasonNumber = [int]$season.season_number
@@ -202,6 +211,7 @@ Function Format-TVShow {
             $seasonFolderPath = Join-Path -Path $updatedFolderPath -ChildPath $seasonFolderName
             if (-not (Test-Path -LiteralPath $seasonFolderPath)) {
                 if ($PSCmdlet.ShouldProcess($seasonFolderPath, 'Create season directory')) {
+                    Write-Verbose "Creating season folder '$seasonFolderPath'."
                     $null = New-Item -ItemType Directory -Path $seasonFolderPath -ErrorAction Stop
                 }
             }
@@ -251,6 +261,7 @@ Function Format-TVShow {
                     if ($currentFile.DirectoryName -ne $seasonFolderPath) {
                         if ($PSCmdlet.ShouldProcess($currentFile.FullName, "Move to '$seasonFolderPath'")) {
                             try {
+                                Write-Verbose "Moving '$($currentFile.Name)' to '$seasonFolderPath'."
                                 Move-Item -LiteralPath $currentFile.FullName -Destination $seasonFolderPath -ErrorAction Stop
                             }
                             catch {
@@ -297,6 +308,7 @@ Function Format-TVShow {
                             if ($currentSub.DirectoryName -ne $seasonFolderPath) {
                                 if ($PSCmdlet.ShouldProcess($currentSub.FullName, "Move subtitle to '$seasonFolderPath'")) {
                                     try {
+                                        Write-Verbose "Moving subtitle '$($currentSub.Name)' to '$seasonFolderPath'."
                                         Move-Item -LiteralPath $currentSub.FullName -Destination $seasonFolderPath -ErrorAction Stop
                                     }
                                     catch {
@@ -334,6 +346,7 @@ Function Format-TVShow {
                         if ($currentSub.DirectoryName -ne $seasonFolderPath) {
                             if ($PSCmdlet.ShouldProcess($currentSub.FullName, "Move subtitle to '$seasonFolderPath'")) {
                                 try {
+                                    Write-Verbose "Moving subtitle '$($currentSub.Name)' to '$seasonFolderPath'."
                                     Move-Item -LiteralPath $currentSub.FullName -Destination $seasonFolderPath -ErrorAction Stop
                                 }
                                 catch {

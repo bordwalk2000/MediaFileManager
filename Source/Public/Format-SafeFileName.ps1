@@ -56,14 +56,17 @@ Function Format-SafeFileName {
         $invalidChars = ([IO.Path]::GetInvalidFileNameChars() + [char[]]('<>:"/\|?*')) | Select-Object -Unique
         # Escape regex metacharacters (such as '-' or ']') before embedding in a character class
         $invalidCharsPattern = [regex]::Escape(($invalidChars -join ''))
+        Write-Debug 'Initialized invalid filename character regex pattern.'
     }
 
     process {
         # Return empty string immediately for blank/whitespace titles
         if ([string]::IsNullOrWhiteSpace($Name)) {
+            Write-Debug 'Input name is null or whitespace; returning empty string.'
             return ''
         }
 
+        Write-Debug "Sanitizing name '$Name' (MoveLeadingArticle=$MoveLeadingArticle, UseUnicodeColon=$UseUnicodeColon)"
         $formatted = $Name
 
         # Move leading articles ('The', 'A', 'An') to the end for alphabetical folder sorting
@@ -88,6 +91,7 @@ Function Format-SafeFileName {
         $formatted = $formatted -replace "[$invalidCharsPattern]", ''
         $formatted = ($formatted -replace '\s+', ' ').Trim()
 
+        Write-Verbose "Sanitized '$Name' to '$formatted'."
         return $formatted
     }
 }

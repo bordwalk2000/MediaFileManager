@@ -51,6 +51,9 @@ Function Copy-FolderStructure {
     $rootFolderName = Split-Path -Path $resolvedSource -Leaf
     $targetRoot = Join-Path -Path $resolvedDest -ChildPath $rootFolderName
 
+    Write-Verbose "Mirroring folder structure from '$resolvedSource' to '$targetRoot'."
+    Write-Debug "Resolved source='$resolvedSource'; destination='$resolvedDest'; rootFolder='$rootFolderName'"
+
     # Create the top-level mirrored folder in the destination directory
     if ($PSCmdlet.ShouldProcess($targetRoot, 'Create test folder structure root')) {
         # Escape wildcards in -Path because New-Item lacks -LiteralPath and folders may contain '[' or ']'
@@ -63,18 +66,23 @@ Function Copy-FolderStructure {
         $relativePath = [IO.Path]::GetRelativePath($resolvedSource, $_.FullName)
         $targetPath = Join-Path -Path $targetRoot -ChildPath $relativePath
         $targetParent = Split-Path -Path $targetPath -Parent
+        Write-Debug "Mirroring '$($_.FullName)' -> '$targetPath'"
 
         if ($_.PSIsContainer) {
             # Create corresponding subdirectory
             if ($PSCmdlet.ShouldProcess($targetPath, 'Create directory')) {
+                Write-Verbose "Creating directory '$targetPath'."
                 $null = New-Item -ItemType Directory -Path ([WildcardPattern]::Escape($targetParent)) -Name $_.Name -ErrorAction Stop
             }
         }
         else {
             # Create empty 0KB placeholder file so media operations can be tested safely
             if ($PSCmdlet.ShouldProcess($targetPath, 'Create 0KB placeholder file')) {
+                Write-Verbose "Creating 0KB placeholder file '$targetPath'."
                 $null = New-Item -ItemType File -Path ([WildcardPattern]::Escape($targetParent)) -Name $_.Name -ErrorAction Stop
             }
         }
     }
+
+    Write-Verbose "Finished mirroring folder structure at '$targetRoot'."
 }
