@@ -13,17 +13,22 @@ The raw title string to sanitize.
 Moves leading 'The', 'A', or 'An' to the end of the title (e.g. 'The Matrix' -> 'Matrix, The').
 
 .PARAMETER UseUnicodeColon
-Replaces colons without a trailing space using the Unicode modifier letter colon (U+A789) instead of stripping them.
+Replaces colons using the Unicode modifier letter colon (U+A789) instead of converting ': ' to ' - ' or stripping colons.
 
 .EXAMPLE
 Format-SafeFileName -Name 'The Matrix: Reloaded' -MoveLeadingArticle
 
-Returns 'Matrix, The - Reloaded'.
+Returns 'Matrix - Reloaded, The'.
+
+.EXAMPLE
+Format-SafeFileName -Name 'The Matrix: Reloaded' -UseUnicodeColon
+
+Returns 'The Matrix' + [char]0xA789 + ' Reloaded' (replacing the colon with Unicode U+A789).
 
 .EXAMPLE
 Format-SafeFileName -Name '12:00: A Beginning' -UseUnicodeColon
 
-Returns '12' + [char]0xA789 + '00 - A Beginning' (replacing the standalone colon with Unicode U+A789).
+Returns '12' + [char]0xA789 + '00' + [char]0xA789 + ' A Beginning'.
 
 .NOTES
 Shared filename sanitizer used by Format-TVShow and Get-MovieFolderName.
@@ -66,12 +71,13 @@ Function Format-SafeFileName {
             $formatted = $formatted -replace '^(the|a|an)\s+(.*)$', '$2, $1'
         }
 
-        # Replace ': ' with ' - ' for readability across platforms
-        $formatted = $formatted -replace ':\s+', ' - '
-
-        # Optionally preserve standalone colons (e.g. '24:00') using Unicode modifier colon U+A789
         if ($UseUnicodeColon) {
+            # Replace colons with Unicode modifier colon U+A789 instead of converting ': ' to ' - '
             $formatted = $formatted -replace ':', ([char]0xA789)
+        }
+        else {
+            # Replace ': ' with ' - ' for readability across platforms
+            $formatted = $formatted -replace ':\s+', ' - '
         }
 
         # Replace ' (' with ' - ' and remove remaining special punctuation/brackets
